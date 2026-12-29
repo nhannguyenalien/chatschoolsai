@@ -1,3 +1,4 @@
+import { install } from "./management.js";
 import express from "express";
 import { Webhook } from "svix";
 import { z } from "zod";
@@ -73,10 +74,7 @@ app.post(
     if (p === "resend") {
       let body;
       try {
-        new Webhook(env.RESEND_WEBHOOK_SECRET).verify(
-          req.body,
-          req.headers,
-        );
+        new Webhook(env.RESEND_WEBHOOK_SECRET).verify(req.body, req.headers);
       } catch {
         check(false, 401);
       }
@@ -97,6 +95,8 @@ app.post(
       id = b["message-id"];
       event =
         {
+          hardBounce: "bounced",
+          softBounce: "soft_bounce",
           hard_bounce: "bounced",
           spam: "complained",
           click: "clicked",
@@ -160,18 +160,23 @@ app.use("/v1", async (req, res, next) => {
   if (!token) return next();
   const workspace = decodeURIComponent(req.get("X-Workspace") || "");
   check(workspace && workspace.length <= 200, 403);
-  async function pb(path, method = "GET") {
-    const r = await fetch(
-      "https://pkb.schoolsai.work/api/collections/" + path,
-      {
-        method,
-        headers: { Authorization: token },
-        redirect: "error",
-        signal: AbortSignal.timeout(8000),
-      },
-    );
-    check(r.ok, r.status === 401 ? 401 : 403);
-    return r.json();
+  async function pb(path, method = "GET", retry = true) {
+    try {
+      const r = await fetch(
+        "https://pkb.schoolsai.work/api/collections/" + path,
+        {
+          method,
+          headers: { Authorization: token },
+          redirect: "error",
+          signal: AbortSignal.timeout(8000),
+        },
+      );
+      check(r.ok, r.status === 401 ? 401 : 403);
+      return await r.json();
+    } catch (e) {
+      if (retry && !e.status) return pb(path, method, false);
+      throw e;
+    }
   }
   const { record } = await pb("tenants/auth-refresh", "POST");
   check(/^[a-zA-Z0-9]+$/.test(record?.id), 401);
@@ -196,11 +201,20 @@ app.use("/v1", async (req, res, next) => {
     await db`insert into tenants(workspace,name,sender,verified) values(${workspace},${workspace},${sender},false) on conflict(workspace) do update set name=excluded.name returning id,status,verified`;
   check(req.method === "GET" || tenant.status === "active", 403);
   req.t = tenant.id;
-  req.verified =
-    env.ENABLE_SEND === "true" &&
-    (tenant.verified || env.APPROVED_WORKSPACE === workspace);
-  if (req.verified && !tenant.verified)
-    await db`update tenants set verified=true where id=${tenant.id}`;
+  req.verified = env.ENABLE_SEND === "true" && tenant.verified;
+  req.dashboard = true;
+  req.account = record.id;
+  req.owner = items.some(
+    (m) =>
+      m.account === record.id &&
+      m.tenant === workspace &&
+      m.status === "active" &&
+      m.role === "owner",
+  );
+  req.platform =
+    workspace === "nhantin" &&
+    req.owner &&
+    !!(await db`select 1 from platform_admin where account=${record.id}`)[0];
   next();
 });
 app.use("/v1", async (req, res, next) => {
@@ -208,19 +222,24 @@ app.use("/v1", async (req, res, next) => {
   const key = req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
   check(key, 401);
   const [a] =
-    await db`select t.id,t.status,t.verified,k.scopes from tenants t join api_keys k on t.id=k.tenant_id where k.hash=${hash(key)} and revoked_at is null`;
+    await db`select t.id,t.status,t.verified,k.scopes from tenants t join api_keys k on t.id=k.tenant_id where k.hash=${hash(key)} and revoked_at is null and protocol='rest' and (expires_at is null or expires_at>now())`;
   check(a, 401);
-  const kind = req.path.split("/")[1];
+  const kind = req.path.split("/")[1].toLowerCase();
+  if (kind === "campaigns" && req.path.toLowerCase().includes("/launch"))
+    check(a.scopes.includes("send") || a.scopes.includes("campaigns:*"), 403);
   const scope =
-    kind === "emails"
-      ? "send"
-      : kind + ":" + (req.method === "GET" ? "read" : "write");
+    kind === "templates" && req.path.endsWith("/preview")
+      ? "templates:read"
+      : kind === "emails"
+        ? "send"
+        : kind + ":" + (req.method === "GET" ? "read" : "write");
   check(a.scopes.includes(scope) || a.scopes.includes(kind + ":*"), 403);
   check(req.method === "GET" || a.status === "active", 403);
   req.t = a.id;
   req.verified = a.verified;
   next();
 });
+install(app, { check, schemas, preview, get });
 app.post("/v1/emails/send", async (req, res) => {
   check(req.verified, 403);
   const t = req.t,

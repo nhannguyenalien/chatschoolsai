@@ -4,6 +4,7 @@
   renderSidebar(AUTH_USER);
   const el = (id) => document.getElementById(id),
     labels = {
+      manage: "API, MCP & hạn mức",
       campaigns: "Chiến dịch",
       contacts: "Người nhận",
       templates: "Mẫu thư",
@@ -79,6 +80,38 @@
         run(async () => {
           const msg = await submit(Object.fromEntries(new FormData(e.target)));
           el("box").close();
+          if (msg?.key) {
+            modal(
+              "Sao chép ngay · khóa chỉ hiện một lần",
+              '<textarea readonly class="form-control" rows="7"></textarea><p>Chỉ dùng trong ứng dụng riêng tư. Không chia sẻ với chatbot công khai.</p>',
+            );
+            const field = el("fields").firstChild;
+            field.value = msg.key.startsWith("cs_mcp_")
+              ? JSON.stringify(
+                  {
+                    mcpServers: {
+                      email: {
+                        type: "http",
+                        url: "https://email-api.schoolsai.work/mcp",
+                        headers: { Authorization: "Bearer " + msg.key },
+                      },
+                    },
+                  },
+                  null,
+                  2,
+                )
+              : msg.key;
+            field.select();
+            el("box").addEventListener(
+              "close",
+              () => {
+                field.value = "";
+                run(load);
+              },
+              { once: true },
+            );
+            return;
+          }
           await load();
           el("notice").classList.remove("text-danger");
           el("notice").textContent = msg || "Đã lưu.";
@@ -182,6 +215,174 @@
       if (field && v != null) field.value = v;
     }
   }
+
+  function manage(m) {
+    const root = el("rows");
+    root.replaceChildren();
+    el("pager").replaceChildren();
+    function line(text) {
+      const a = document.createElement("article");
+      a.className =
+        "d-flex gap-2 flex-wrap align-items-center py-3 border-bottom";
+      const span = document.createElement("span");
+      span.className = "flex-fill text-break";
+      span.textContent = text;
+      a.append(span);
+      root.append(a);
+      return a;
+    }
+    const u = m.usage;
+    line(
+      "Hôm nay " +
+        u.today +
+        "/" +
+        u.daily_limit +
+        " · Tháng này " +
+        u.this_month +
+        "/" +
+        u.monthly_limit +
+        " (UTC) · " +
+        (m.owner ? "Chủ sở hữu " : "Quản trị viên ") +
+        m.account,
+    );
+    const top = line(
+      "https://email-api.schoolsai.work/mcp · Bearer · AI cần người duyệt trước khi gửi",
+    );
+    const link = document.createElement("a");
+    link.href = "https://email-api.schoolsai.work/docs/";
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.textContent = "Tài liệu REST";
+    top.append(link);
+    for (const protocol of ["rest", "mcp"])
+      button(top, "+ Khóa " + protocol.toUpperCase(), () => {
+        const scopes = m.scopes.filter(
+          (x) => protocol === "rest" || x !== "send",
+        );
+        modal(
+          "Tạo khóa " + protocol.toUpperCase(),
+          input("label", "Tên ứng dụng") +
+            input("days", "Số ngày hiệu lực (1–365)", "number") +
+            scopes
+              .map(
+                (x) =>
+                  '<label><input type="checkbox" name="scope" value="' +
+                  x +
+                  '"> ' +
+                  x +
+                  (x === "send" ? " · Cho phép gửi thật" : "") +
+                  "</label>",
+              )
+              .join(""),
+          (f) =>
+            api("manage/keys", {
+              label: f.label,
+              days: Number(f.days),
+              protocol,
+              scopes: new FormData(el("editor")).getAll("scope"),
+            }),
+          "Tạo khóa",
+        );
+        el("editor").elements.days.value = 30;
+      });
+    for (const k of m.keys)
+      button(
+        line(
+          [
+            k.label,
+            k.protocol.toUpperCase(),
+            k.scopes.join(", "),
+            k.expires_at
+              ? "Hết hạn " + new Date(k.expires_at).toLocaleString("vi")
+              : "Không hết hạn",
+          ].join(" · "),
+        ),
+        "Thu hồi",
+        async () => {
+          if (confirm("Thu hồi khóa " + k.label + "?")) {
+            await api("manage/keys/" + k.id, undefined, "DELETE");
+            await load();
+          }
+        },
+      );
+    if (m.tenants.length)
+      line("Quản trị toàn hệ thống · " + m.tenants.length + " trường");
+    for (const t of m.tenants)
+      button(
+        line(
+          [
+            t.name,
+            t.status,
+            t.provider,
+            t.daily_limit + "/ngày",
+            t.monthly_limit + "/tháng",
+            t.verified ? "Đã duyệt" : "Chưa duyệt",
+          ].join(" · "),
+        ),
+        "Cấu hình",
+        () => {
+          modal(
+            t.name,
+            input("daily_limit", "Thư/ngày", "number") +
+              input("monthly_limit", "Thư/tháng", "number") +
+              '<label>Dịch vụ gửi<select class="form-select" name="provider"></select></label><label><input type="checkbox" name="verified"> Duyệt gửi thật</label>',
+            async (f) => {
+              await api(
+                "manage/tenants/" + t.id,
+                {
+                  provider: f.provider,
+                  daily_limit: +f.daily_limit,
+                  monthly_limit: +f.monthly_limit,
+                  verified: !!f.verified,
+                },
+                "PUT",
+              );
+            },
+          );
+          const a = el("editor").elements;
+          for (const x of m.providers) a.provider.add(new Option(x, x));
+          for (const x of ["provider", "daily_limit", "monthly_limit"])
+            a[x].value = t[x];
+          a.verified.checked = t.verified;
+        },
+      );
+  }
+  async function review(row, to) {
+    const d = row.data;
+    const p = await api(
+      "templates/" + (to ? row.id : d.template_id) + "/preview",
+      { variables: { name: "Minh" } },
+    );
+    modal(
+      d.name + " · " + p.subject,
+      '<p></p><iframe sandbox title="Xem trước" class="w-100" height="280"></iframe>' +
+        (to ? input("to", "Email đã đăng ký", "email") : ""),
+      async (f) => {
+        if (to) {
+          await api("emails/send", { to: f.to, template_id: row.id });
+          return "Đã xếp hàng một thư thử.";
+        }
+        const r = await api("campaigns/" + row.id + "/launch", {});
+        return "Đã xếp hàng " + r.count + " thư.";
+      },
+      to ? "Gửi một thư" : "Xác nhận phát hành",
+    );
+    el("fields").firstChild.textContent = to
+      ? "Gửi thử"
+      : (d.segment_filter?.tags?.length
+          ? d.segment_filter.tags.join(", ")
+          : "Tất cả người đã đăng ký") +
+        " · " +
+        JSON.stringify(d.segment_filter?.attributes || {}) +
+        " · " +
+        (d.scheduled_at || d.local_time || "Gửi ngay") +
+        " · " +
+        (d.reply_to || "");
+    el("fields").querySelector("iframe").srcdoc =
+      '<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;">' +
+      p.html;
+    if (to !== true && to) el("editor").elements.to.value = to;
+  }
   async function load() {
     const [stats, rows] = await Promise.all([
       api("analytics"),
@@ -231,6 +432,8 @@
         "nav-link " + (tab === k ? "active" : ""),
       );
     el("heading").textContent = labels[tab];
+    el("add").hidden = tab === "manage";
+    if (tab === "manage") return manage(rows);
     el("add").disabled = false;
     el("add").textContent =
       "+ " +
@@ -278,42 +481,10 @@
             '<meta http-equiv="Content-Security-Policy" content="default-src &apos;none&apos;; style-src &apos;unsafe-inline&apos;">' +
             p.html;
         });
-        if (active)
-          button(a, "Gửi thử", () =>
-            modal(
-              "Gửi thử cho người đã đăng ký",
-              input("to", "Email", "email"),
-              async (f) => {
-                await api("emails/send", { to: f.to, template_id: id });
-                return "Đã xếp hàng một thư thử.";
-              },
-              "Gửi một thư",
-            ),
-          );
+        if (active) button(a, "Gửi thử", () => review(row, true));
       }
       if (tab === "campaigns" && status === "draft" && active)
-        button(
-          a,
-          "Phát hành",
-          async () => {
-            if (
-              confirm(
-                "Phát hành " +
-                  d.name +
-                  " cho " +
-                  (d.segment_filter?.tags?.length
-                    ? "nhóm " + d.segment_filter.tags.join(", ")
-                    : "TẤT CẢ người đã đăng ký") +
-                  "? Thao tác này không thể hoàn tác.",
-              )
-            ) {
-              const r = await api(path + "/launch", {});
-              await load();
-              el("notice").textContent = "Đã xếp hàng " + r.count + " thư.";
-            }
-          },
-          "btn btn-primary btn-sm",
-        );
+        button(a, "Phát hành", () => review(row), "btn btn-primary btn-sm");
       if (["draft", "subscribed"].includes(status)) {
         button(a, "Sửa", () => edit(row));
         button(a, "Xóa", async () => {
@@ -339,4 +510,18 @@
   el("refresh").onclick = () => run(load);
   el("add").onclick = () => run(() => edit());
   await run(load);
+  async function deep() {
+    const [, mode, id, to] =
+      location.hash.match(/^#(test|campaign)\/([0-9a-f-]{36})(?:\/(.*))?$/) ||
+      [];
+    if (!mode || !active) return;
+    const row = await api((mode === "test" ? "templates/" : "campaigns/") + id);
+    if (mode === "test" || row.status === "draft")
+      await review(
+        row,
+        mode === "test" ? decodeURIComponent(to || "") || true : false,
+      );
+  }
+  window.addEventListener("hashchange", () => run(deep));
+  await run(deep);
 })();

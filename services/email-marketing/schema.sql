@@ -29,3 +29,10 @@ create table if not exists events(
  primary key(tenant_id,job,event),foreign key(tenant_id,job) references jobs
 );
 alter table tenants add column if not exists workspace text unique;
+alter table tenants add column if not exists provider text;
+alter table api_keys add column if not exists id uuid default gen_random_uuid() unique;
+alter table api_keys add column if not exists label text default 'Legacy';
+alter table api_keys add column if not exists created_at timestamptz default now();
+alter table api_keys add column if not exists expires_at timestamptz;
+alter table api_keys add column if not exists protocol text default 'rest';
+create table if not exists platform_admin(singleton boolean primary key default true check(singleton), account text not null);

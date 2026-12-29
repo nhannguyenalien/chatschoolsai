@@ -19,16 +19,97 @@ test(
       await db.end();
     });
     await migrate();
-    const realFetch=global.fetch, workspace=randomUUID();
+    const realFetch = global.fetch,
+      workspace = randomUUID();
     try {
-      global.fetch=async url=>Response.json(url.endsWith("auth-refresh")?{record:{id:"account1"}}:{items:[{account:"account1",tenant:workspace,status:"active",role:"owner"}]});
-      const request=(space,method="GET")=>realFetch("http://127.0.0.1:"+server.address().port+"/v1/analytics",{method,headers:{Authorization:"PocketBase test","X-Workspace":space,Origin:"https://chat.schoolsai.work"}});
-      assert.equal((await request(workspace,"OPTIONS")).status,204);
-      assert.equal((await request("other")).status,403);
-      const res=await request(workspace);
-      assert.equal(res.status,200);
-      assert.equal((await res.json()).sending,false);
-    } finally {global.fetch=realFetch}
+      global.fetch = async (url) =>
+        Response.json(
+          url.endsWith("auth-refresh")
+            ? { record: { id: "account1" } }
+            : {
+                items: [
+                  {
+                    account: "account1",
+                    tenant: workspace,
+                    status: "active",
+                    role: "owner",
+                  },
+                ],
+              },
+        );
+      const request = (space, method = "GET") =>
+        realFetch(
+          "http://127.0.0.1:" + server.address().port + "/v1/analytics",
+          {
+            method,
+            headers: {
+              Authorization: "PocketBase test",
+              "X-Workspace": space,
+              Origin: "https://chat.schoolsai.work",
+            },
+          },
+        );
+      assert.equal((await request(workspace, "OPTIONS")).status, 204);
+      assert.equal((await request("other")).status, 403);
+      const res = await request(workspace);
+      assert.equal(res.status, 200);
+      assert.equal((await res.json()).sending, false);
+      const call = (path, body, key, method = body ? "POST" : "GET") =>
+        realFetch("http://127.0.0.1:" + server.address().port + path, {
+          method,
+          headers: {
+            Authorization: key ? "Bearer " + key : "PocketBase test",
+            "X-Workspace": workspace,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(body),
+        });
+      const create = (protocol, scopes) =>
+        call("/v1/manage/keys", { protocol, label: "test", days: 1, scopes });
+      assert.equal((await create("mcp", ["send"])).status, 400);
+      const info = await (await call("/v1/manage")).json();
+      assert.deepEqual(info.tenants, []);
+      assert.equal(
+        (await call("/v1/manage/tenants/" + randomUUID(), {}, null, "PUT"))
+          .status,
+        403,
+      );
+      const { key } = await (
+        await create(
+          "mcp",
+          info.scopes.filter((x) => x !== "send"),
+        )
+      ).json();
+      const rest = (
+        await (await create("rest", ["quota:read", "campaigns:write"])).json()
+      ).key;
+      const rpc = async (method, params) =>
+        (
+          await call("/mcp", { method, params, id: 1, jsonrpc: "2.0" }, key)
+        ).json();
+      assert.equal(
+        (await rpc("initialize")).result.serverInfo.name,
+        "ChatSchoolAI Email",
+      );
+      assert.equal((await rpc("tools/list")).result.tools.length, 12);
+      assert.ok(
+        (await rpc("tools/call", { name: "email_get_quota" })).result.content,
+      );
+      assert.equal((await call("/v1/quota", undefined, key)).status, 401);
+      assert.equal((await call("/v1/quota", undefined, rest)).status, 200);
+      assert.equal((await call("/mcp", {}, rest)).status, 401);
+      const k = (await (await call("/v1/manage")).json()).keys.find(
+        (k) => k.protocol === "mcp",
+      );
+      assert.equal(
+        (await call("/v1/manage/keys/" + k.id, undefined, null, "DELETE"))
+          .status,
+        204,
+      );
+      assert.equal((await call("/mcp", {}, key)).status, 401);
+    } finally {
+      global.fetch = realFetch;
+    }
 
     const keys = [randomUUID(), randomUUID()],
       ids = [];
@@ -123,17 +204,33 @@ test("tenant templates allow escaped paths only", () => {
   assert.throws(() => apply("{{{student.name}}}"));
 });
 
-test("Resend verifies raw payload before decoding", async t => {
+test("Resend verifies raw payload before decoding", async (t) => {
   const { Webhook } = await import("svix");
   const key = "whsec_" + Buffer.from(randomUUID()).toString("base64");
   process.env.RESEND_WEBHOOK_SECRET = key;
   const server = app.listen(0, "127.0.0.1");
-  await new Promise(resolve => server.once("listening", resolve));
-  t.after(() => { server.close(); delete process.env.RESEND_WEBHOOK_SECRET });
-  const body = JSON.stringify({type:"email.sent", data:{email_id:"example"}});
+  await new Promise((resolve) => server.once("listening", resolve));
+  t.after(() => {
+    server.close();
+    delete process.env.RESEND_WEBHOOK_SECRET;
+  });
+  const body = JSON.stringify({
+    type: "email.sent",
+    data: { email_id: "example" },
+  });
   const now = new Date();
-  const headers = {"Content-Type":"application/json","svix-id":"example","svix-timestamp":String(Math.floor(+now/1000)),"svix-signature":new Webhook(key).sign("example",now,body)};
-  const post = payload => fetch("http://127.0.0.1:"+server.address().port+"/hooks/resend",{method:"POST",headers,body:payload});
-  assert.equal((await post(body)).status,204);
-  assert.equal((await post(body+" ")).status,401);
+  const headers = {
+    "Content-Type": "application/json",
+    "svix-id": "example",
+    "svix-timestamp": String(Math.floor(+now / 1000)),
+    "svix-signature": new Webhook(key).sign("example", now, body),
+  };
+  const post = (payload) =>
+    fetch("http://127.0.0.1:" + server.address().port + "/hooks/resend", {
+      method: "POST",
+      headers,
+      body: payload,
+    });
+  assert.equal((await post(body)).status, 204);
+  assert.equal((await post(body + " ")).status, 401);
 });

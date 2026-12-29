@@ -42,7 +42,7 @@ export async function tick(provider, send = deliver) {
     if (j.consent !== "subscribed")
       await q`update jobs set status='skipped' where tenant_id=${t.id} and id=${j.id}`;
     else
-      await q`update jobs set status='sending',started=now(),provider=${provider} where tenant_id=${t.id} and id=${j.id}`;
+      await q`update jobs set status='sending',started=now(),provider=${t.provider || provider} where tenant_id=${t.id} and id=${j.id}`;
     return { t, j };
   });
   if (!work) return;
@@ -51,7 +51,7 @@ export async function tick(provider, send = deliver) {
     remote = null;
   if (j.consent === "subscribed") {
     try {
-      remote = await send(provider, t, j);
+      remote = await send(t.provider || provider, t, j);
       if (!remote) throw Error();
       status = "sent";
     } catch {
