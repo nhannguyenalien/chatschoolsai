@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { db, hash, migrate } from "./db.js";
 import { app } from "./api.js";
-import { tick } from "./worker.js";
-import { token, render } from "./mail.js";
+import { tick, createRouter } from "./worker.js";
+import { token, render, deliver } from "./mail.js";
 test(
   "isolated API, scheduling, fair dispatch and suppression",
   {
@@ -194,7 +194,23 @@ test(
       render(j.payload, {}, "https://example.org");
       return j.id;
     };
-    const first = await tick("brevo", send);
+    await db`update tenants set sender='test@news.schoolsai.work' where id=${ids[0]}`;
+    const prior = process.env.BREVO_API_KEY;
+    process.env.BREVO_API_KEY = randomUUID();
+    const first = await tick("resend", async (p, t, j) => {
+      if (p === "resend")
+        throw Object.assign(Error("rate limit"), { providerStatus: 429 });
+      assert.equal(t.sender, "test@bulletin.schoolsai.work");
+      return send(p, t, j);
+    });
+    if (prior === undefined) delete process.env.BREVO_API_KEY;
+    else process.env.BREVO_API_KEY = prior;
+    assert.deepEqual(
+      (
+        await db`select provider,status,remote_id from jobs where id=${first}`
+      )[0],
+      { provider: "brevo", status: "sent", remote_id: first },
+    );
     const start = Date.now();
     const b = await call(
       1,
@@ -262,4 +278,62 @@ test("Resend verifies raw payload before decoding", async (t) => {
     });
   assert.equal((await post(body)).status, 204);
   assert.equal((await post(body + " ")).status, 401);
+});
+test("automatic fallback, uncertain delivery and recovery", async (t) => {
+  const saved = global.fetch;
+  t.after(() => {
+    global.fetch = saved;
+  });
+  for (const k of ["BREVO_API_KEY", "BREVO_WEBHOOK_TOKEN", "UNSUB_SECRET"]) {
+    const old = process.env[k];
+    process.env[k] = randomUUID();
+    t.after(() => {
+      if (old === undefined) delete process.env[k];
+      else process.env[k] = old;
+    });
+  }
+  let clock = 0,
+    code = 429,
+    calls = [],
+    switches = 0;
+  global.fetch = async (url, opts) => {
+    const body = JSON.parse(opts.body);
+    calls.push([new URL(url).host, body.sender?.email || body.from]);
+    if (body.sender) return Response.json({ messageId: "backup" });
+    if (code === 0) throw new DOMException("timeout", "TimeoutError");
+    return Response.json({ id: "primary" }, { status: code });
+  };
+  const route = createRouter(() => clock);
+  const run = () =>
+    route(
+      "resend",
+      { id: "t", sender: "demo@news.schoolsai.work" },
+      {
+        id: "j",
+        email: "user@example.org",
+        data: {},
+        payload: { subject: "Test", html: "Test" },
+      },
+      deliver,
+      () => {
+        switches++;
+      },
+    );
+  assert.equal(await run(), "backup");
+  assert.deepEqual(calls, [
+    ["api.resend.com", "demo@news.schoolsai.work"],
+    ["api.brevo.com", "demo@bulletin.schoolsai.work"],
+  ]);
+  code = 200;
+  assert.equal(await run(), "backup");
+  clock += 60001;
+  assert.equal(await run(), "primary");
+  for (code of [400, 403, 422, 500, 503, 0]) {
+    const n = calls.length;
+    await assert.rejects(run);
+    assert.equal(calls.length, n + 1);
+    if (!code || code >= 500) assert.equal(await run(), "backup");
+    clock += 60001;
+  }
+  assert.equal(switches, 5);
 });

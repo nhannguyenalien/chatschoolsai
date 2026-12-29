@@ -20,6 +20,54 @@ export async function record(q, j, event) {
     console.error("ALERT tenant suspended", t, r);
   }
 }
+// Only retry a message after definite rejection or failure before connecting.
+// An ambiguous response opens the circuit for subsequent messages only.
+export function createRouter(now = Date.now) {
+  let retryAt = 0;
+  return async (primary, t, j, send, beforeFallback) => {
+    const attempt = async (p, tenant) => {
+      const id = await send(p, tenant, j);
+      if (!id) throw Error("missing provider id");
+      return id;
+    };
+    if (
+      primary !== "resend" ||
+      !process.env.BREVO_API_KEY ||
+      !process.env.BREVO_WEBHOOK_TOKEN ||
+      !/^[a-z0-9._+-]+@news\.schoolsai\.work$/i.test(t.sender)
+    )
+      return attempt(primary, t);
+    if (now() >= retryAt) {
+      try {
+        return await attempt(primary, t);
+      } catch (e) {
+        const status = e.providerStatus;
+        const safe =
+          [401, 429].includes(status) ||
+          [
+            "ENOTFOUND",
+            "EAI_AGAIN",
+            "ECONNREFUSED",
+            "UND_ERR_CONNECT_TIMEOUT",
+          ].includes(e.cause?.code);
+        const unknown =
+          status >= 500 ||
+          e.name === "TimeoutError" ||
+          e.message === "fetch failed" ||
+          e.message === "missing provider id" ||
+          e instanceof SyntaxError;
+        if (safe || unknown) retryAt = now() + 60000;
+        if (!safe) throw e;
+      }
+    }
+    await beforeFallback();
+    return attempt("brevo", {
+      ...t,
+      sender: t.sender.replace(/@.*/, "@bulletin.schoolsai.work"),
+    });
+  };
+}
+const route = createRouter();
 export async function tick(provider, send = deliver) {
   const work = await db.begin(async (q) => {
     const [t] =
@@ -51,7 +99,12 @@ export async function tick(provider, send = deliver) {
     remote = null;
   if (j.consent === "subscribed") {
     try {
-      remote = await send(t.provider || provider, t, j);
+      remote = await route(t.provider || provider, t, j, send, async () => {
+        const [updated] =
+          await db`update jobs j set provider='brevo' from tenants t,resources r where j.tenant_id=${t.id} and j.id=${j.id} and j.status='sending' and j.provider='resend' and t.id=j.tenant_id and t.sender=${t.sender} and t.verified and t.status='active' and r.tenant_id=t.id and r.id=j.contact and r.status='subscribed' returning j.id`;
+        if (!updated) throw Error("fallback cancelled");
+        console.warn("Resend fallback to Brevo", j.id);
+      });
       if (!remote) throw Error();
       status = "sent";
     } catch {

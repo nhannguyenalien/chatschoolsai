@@ -151,7 +151,10 @@ export async function deliver(provider, t, j) {
       ),
     },
   );
-  if (!res.ok) throw Error("provider " + res.status);
+  if (!res.ok)
+    throw Object.assign(Error("provider " + res.status), {
+      providerStatus: res.status,
+    });
   const body = await res.json();
   return brevo ? body.messageId : body.id;
 }
