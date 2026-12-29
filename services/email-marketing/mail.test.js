@@ -1,0 +1,113 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { db, hash, migrate } from "./db.js";
+import { app } from "./api.js";
+import { tick } from "./worker.js";
+import { token, render } from "./mail.js";
+test(
+  "isolated API, scheduling, fair dispatch and suppression",
+  {
+    skip: process.env.PGDATABASE !== "mail_test" || !!process.env.DATABASE_URL,
+  },
+  async (t) => {
+    process.env.UNSUB_SECRET = randomUUID();
+    process.env.BREVO_WEBHOOK_TOKEN = randomUUID();
+    const server = app.listen(0, "127.0.0.1");
+    t.after(async () => {
+      server.close();
+      await db.end();
+    });
+    await migrate();
+    const keys = [randomUUID(), randomUUID()],
+      ids = [];
+    for (const key of keys) {
+      const [r] =
+        await db`insert into tenants(name,sender,verified) values('test',${key + "@example.org"},true) returning id`;
+      ids.push(r.id);
+      await db`insert into api_keys values(${hash(key)},${r.id},array['send','contacts:*','templates:*','campaigns:*'],null)`;
+    }
+    async function call(i, path, body, status = 201) {
+      const res = await fetch(
+        "http://127.0.0.1:" + server.address().port + path,
+        {
+          method: body ? "POST" : "GET",
+          headers: {
+            authorization:
+              "Bearer " + (keys[i] || process.env.BREVO_WEBHOOK_TOKEN),
+            "content-type": "application/json",
+          },
+          body: body ? JSON.stringify(body) : undefined,
+        },
+      );
+      assert.equal(res.status, status, path + " " + res.status);
+      return res.json().catch(() => null);
+    }
+    const to = "test@example.org";
+    const a = await call(0, "/v1/contacts", { email: to, tags: ["A"] });
+    await call(1, "/v1/contacts/" + a.id, null, 404);
+    const tpl = await call(0, "/v1/templates", {
+      name: "demo",
+      subject_template: "Hello",
+      body_template: "{{#each courses}}{{this}}{{/each}}",
+    });
+    const preview = await call(
+      0,
+      "/v1/templates/" + tpl.id + "/preview",
+      { variables: { courses: ["<tag>"] } },
+      200,
+    );
+    assert.match(preview.html, /&lt;tag&gt;/);
+    await call(1, "/v1/contacts", { email: to });
+    await call(1, "/v1/emails/send", { to, template_id: tpl.id }, 404);
+    const c = await call(0, "/v1/campaigns", {
+      name: "demo",
+      template_id: tpl.id,
+      segment_filter: { tags: ["A"] },
+      local_time: "2020-01-01T08:00:00",
+    });
+    await call(0, "/v1/campaigns/" + c.id + "/launch", {}, 202);
+    await call(0, "/v1/campaigns/" + c.id + "/launch", {}, 409);
+    await db`insert into jobs(tenant_id,contact,payload) select ${ids[0]},${a.id},'{}' from generate_series(1,10000)`;
+    const send = async (p, t, j) => {
+      render(j.payload, {}, "https://example.org");
+      return j.id;
+    };
+    const first = await tick("brevo", send);
+    const start = Date.now();
+    const b = await call(
+      1,
+      "/v1/emails/send",
+      { to, subject: "Hello", html: "Hi" },
+      202,
+    );
+    assert.equal(await tick("brevo", send), b.message_id);
+    console.log("B latency ms", Date.now() - start);
+    assert(Date.now() - start < 5000);
+    await call(
+      1,
+      "/u/" + ids[1] + "/" + b.message_id + "/" + token(ids[1], b.message_id),
+      { "List-Unsubscribe": "One-Click" },
+      200,
+    );
+    await call(1, "/v1/contacts/bulk", { contacts: [{ email: to }] }, 200);
+    await call(1, "/v1/emails/send", { to, subject: "Hello", html: "Hi" }, 409);
+    await call(0, "/v1/emails/send", { to, template_id: tpl.id }, 202);
+    await call(2, "/hooks/brevo", { event: "spam", "message-id": first }, 204);
+    const states =
+      await db`select id,status from tenants where id in ${db(ids)}`;
+    assert.equal(states.find((x) => x.id === ids[0]).status, "suspended");
+    assert.equal(states.find((x) => x.id === ids[1]).status, "active");
+  },
+);
+test("tenant templates allow escaped paths only", () => {
+  const apply = (html) =>
+    render(
+      { html, subject: "Hello" },
+      { student: { name: "<a>" } },
+      "https://example.org",
+    );
+  assert.match(apply("{{student.name}}").html, /&lt;a&gt;/);
+  assert.throws(() => apply("{{#each student}}{{this}}{{/each}}"));
+  assert.throws(() => apply("{{{student.name}}}"));
+});
