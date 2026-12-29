@@ -95,6 +95,35 @@ test(
       assert.ok(
         (await rpc("tools/call", { name: "email_get_quota" })).result.content,
       );
+      const { listMcpTools, callMcpTool } =
+        await import("../../worker-chat-d/knowledge-worker/src/integrations/mcpClient.js");
+      const endpoint = {
+        url: "http://127.0.0.1:" + server.address().port + "/mcp",
+        headers: { Authorization: "Bearer " + key },
+      };
+      assert.equal((await listMcpTools(endpoint, realFetch)).length, 12);
+      const invoke = async (name, args) =>
+        JSON.parse(await callMcpTool(endpoint, realFetch, name, args));
+      assert.equal((await invoke("email_get_quota", {})).today, 0);
+      const template = await invoke("email_create_template", {
+        name: "Demo",
+        subject_template: "Hello",
+        body_template: "Hello",
+      });
+      const campaign = await invoke("email_create_campaign", {
+        name: "Demo",
+        template_id: template.id,
+      });
+      const approval = await invoke("email_launch_campaign", {
+        id: campaign.id,
+      });
+      assert.equal(approval.sent, false);
+      assert.equal(approval.approval_required, true);
+      assert.equal(
+        (await db`select status from resources where id=${campaign.id}`)[0]
+          .status,
+        "draft",
+      );
       assert.equal((await call("/v1/quota", undefined, key)).status, 401);
       assert.equal((await call("/v1/quota", undefined, rest)).status, 200);
       assert.equal((await call("/mcp", {}, rest)).status, 401);
