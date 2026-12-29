@@ -122,3 +122,18 @@ test("tenant templates allow escaped paths only", () => {
   assert.throws(() => apply("{{#each student}}{{this}}{{/each}}"));
   assert.throws(() => apply("{{{student.name}}}"));
 });
+
+test("Resend verifies raw payload before decoding", async t => {
+  const { Webhook } = await import("svix");
+  const key = "whsec_" + Buffer.from(randomUUID()).toString("base64");
+  process.env.RESEND_WEBHOOK_SECRET = key;
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise(resolve => server.once("listening", resolve));
+  t.after(() => { server.close(); delete process.env.RESEND_WEBHOOK_SECRET });
+  const body = JSON.stringify({type:"email.sent", data:{email_id:"example"}});
+  const now = new Date();
+  const headers = {"Content-Type":"application/json","svix-id":"example","svix-timestamp":String(Math.floor(+now/1000)),"svix-signature":new Webhook(key).sign("example",now,body)};
+  const post = payload => fetch("http://127.0.0.1:"+server.address().port+"/hooks/resend",{method:"POST",headers,body:payload});
+  assert.equal((await post(body)).status,204);
+  assert.equal((await post(body+" ")).status,401);
+});

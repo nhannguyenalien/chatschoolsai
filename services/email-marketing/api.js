@@ -73,13 +73,15 @@ app.post(
     if (p === "resend") {
       let body;
       try {
-        body = new Webhook(env.RESEND_WEBHOOK_SECRET).verify(
+        new Webhook(env.RESEND_WEBHOOK_SECRET).verify(
           req.body,
           req.headers,
         );
       } catch {
         check(false, 401);
       }
+      body = JSON.parse(req.body.toString("utf8"));
+      check(body?.data?.email_id && typeof body.type === "string");
       id = body.data.email_id;
       event = body.type.replace(/^email\./, "");
       if (event === "bounced" && body.data.bounce?.type === "Transient")
