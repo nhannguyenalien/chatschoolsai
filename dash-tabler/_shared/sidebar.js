@@ -37,6 +37,7 @@ const SIDEBAR_NAV = [
     items: [
       { href: 'post.html',      icon: 'ti-article',        labelKey: 'nav_posts' },
       { href: 'composer.html',  icon: 'ti-edit',           labelKey: 'nav_composer' },
+      { href: 'email.html', icon: 'ti-mail', label: 'Email Marketing' },
       { href: 'blog.html',      icon: 'ti-writing',        labelKey: 'nav_blog' },
       { href: 'calendar.html',  icon: 'ti-calendar-event', labelKey: 'nav_calendar' },
       { href: 'content-library.html', icon: 'ti-archive', labelKey: 'nav_content_library' },

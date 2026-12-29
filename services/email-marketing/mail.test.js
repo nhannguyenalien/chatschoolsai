@@ -19,6 +19,17 @@ test(
       await db.end();
     });
     await migrate();
+    const realFetch=global.fetch, workspace=randomUUID();
+    try {
+      global.fetch=async url=>Response.json(url.endsWith("auth-refresh")?{record:{id:"account1"}}:{items:[{account:"account1",tenant:workspace,status:"active",role:"owner"}]});
+      const request=(space,method="GET")=>realFetch("http://127.0.0.1:"+server.address().port+"/v1/analytics",{method,headers:{Authorization:"PocketBase test","X-Workspace":space,Origin:"https://chat.schoolsai.work"}});
+      assert.equal((await request(workspace,"OPTIONS")).status,204);
+      assert.equal((await request("other")).status,403);
+      const res=await request(workspace);
+      assert.equal(res.status,200);
+      assert.equal((await res.json()).sending,false);
+    } finally {global.fetch=realFetch}
+
     const keys = [randomUUID(), randomUUID()],
       ids = [];
     for (const key of keys) {

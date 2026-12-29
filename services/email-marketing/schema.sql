@@ -28,3 +28,4 @@ create table if not exists events(
  tenant_id uuid,job uuid,event text,created_at timestamptz default now(),
  primary key(tenant_id,job,event),foreign key(tenant_id,job) references jobs
 );
+alter table tenants add column if not exists workspace text unique;

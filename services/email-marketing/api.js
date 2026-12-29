@@ -139,6 +139,70 @@ app.all("/u/:t/:id/:sig", async (req, res) => {
   res.send("Đã hủy đăng ký.");
 });
 app.use("/v1", async (req, res, next) => {
+  res.set("Cache-Control", "no-store").vary("Origin");
+  const origin = req.get("Origin");
+  if (
+    ["https://chat.schoolsai.work", "https://dashpkc.pages.dev"].includes(
+      origin,
+    )
+  ) {
+    res.set({
+      "Access-Control-Allow-Origin": origin,
+      "Access-Control-Allow-Headers":
+        "Content-Type, Authorization, X-Workspace",
+      "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+    });
+    if (req.method === "OPTIONS") return res.sendStatus(204);
+  }
+  const token = req.get("Authorization")?.match(/^PocketBase (\S+)$/)?.[1];
+  if (!token) return next();
+  const workspace = decodeURIComponent(req.get("X-Workspace") || "");
+  check(workspace && workspace.length <= 200, 403);
+  async function pb(path, method = "GET") {
+    const r = await fetch(
+      "https://pkb.schoolsai.work/api/collections/" + path,
+      {
+        method,
+        headers: { Authorization: token },
+        redirect: "error",
+        signal: AbortSignal.timeout(8000),
+      },
+    );
+    check(r.ok, r.status === 401 ? 401 : 403);
+    return r.json();
+  }
+  const { record } = await pb("tenants/auth-refresh", "POST");
+  check(/^[a-zA-Z0-9]+$/.test(record?.id), 401);
+  const filter = 'account = "' + record.id + '" && status = "active"';
+  const { items } = await pb(
+    "tenant_memberships/records?perPage=500&filter=" +
+      encodeURIComponent(filter),
+  );
+  check(
+    items.some(
+      (m) =>
+        m.account === record.id &&
+        m.tenant === workspace &&
+        m.status === "active" &&
+        ["owner", "admin"].includes(m.role),
+    ),
+    403,
+  );
+  const sender =
+    "school-" + hash(workspace).slice(0, 16) + "@news.schoolsai.work";
+  const [tenant] =
+    await db`insert into tenants(workspace,name,sender,verified) values(${workspace},${workspace},${sender},false) on conflict(workspace) do update set name=excluded.name returning id,status,verified`;
+  check(req.method === "GET" || tenant.status === "active", 403);
+  req.t = tenant.id;
+  req.verified =
+    env.ENABLE_SEND === "true" &&
+    (tenant.verified || env.APPROVED_WORKSPACE === workspace);
+  if (req.verified && !tenant.verified)
+    await db`update tenants set verified=true where id=${tenant.id}`;
+  next();
+});
+app.use("/v1", async (req, res, next) => {
+  if (req.t) return next();
   const key = req.headers.authorization?.match(/^Bearer (\S+)$/)?.[1];
   check(key, 401);
   const [a] =
@@ -217,6 +281,11 @@ app.get("/v1/analytics", async (req, res) => {
   const counts = Object.fromEntries(rows.map((r) => [r.event, r.n]));
   res.json({
     counts,
+    sending: Boolean(req.verified && env.ENABLE_SEND === "true"),
+    ...(
+      await db`select sender,daily_limit,monthly_limit,status from tenants where id=${req.t}`
+    )[0],
+    jobs: await db`select status,count(*)::int n from jobs where tenant_id=${req.t} group by status`,
     rates: Object.fromEntries(
       [
         "delivered",

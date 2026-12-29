@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Email Marketing · ChatSchoolAI</title>
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/@tabler/core@1.0.0-beta20/dist/css/tabler.min.css"
+    />
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css"
+    />
+    <script
+      defer
+      src="https://cdn.jsdelivr.net/npm/@tabler/core@1.0.0-beta20/dist/js/tabler.min.js"
+    ></script>
+    <script
+      defer
+      src="https://unpkg.com/pocketbase@0.21.3/dist/pocketbase.umd.js"
+    ></script>
+    <script defer src="_shared/config.js"></script>
+    <script defer src="_shared/auth.js"></script>
+    <script defer src="_shared/ui.js"></script>
+    <script defer src="_shared/i18n.js"></script>
+    <script defer src="_shared/sidebar.js?v=mail1"></script>
+    <script defer src="_shared/email.js"></script>
+    <style>
+      dialog {
+        width: min(580px, 95vw);
+        border: 0;
+        border-radius: 16px;
+        background: var(--tblr-bg-surface);
+        color: inherit;
+      }
+      dialog::backdrop {
+        background: #101b36aa;
+      }
+      #rows article {
+        overflow-wrap: anywhere;
+      }
+      #rows article:last-child {
+        border: 0 !important;
+      }
+      #editor label {
+        display: block;
+        margin-bottom: 1rem;
+      }
+      #editor input,
+      #editor textarea,
+      #editor select {
+        margin-top: 0.35rem;
+      }
+      iframe {
+        background: white;
+      }
+      #banner {
+        background: linear-gradient(110deg, #123262, #2458a7);
+        color: white;
+        border-radius: 16px;
+      }
+    </style>
+  </head>
+  <body class="layout-fluid">
+    <div class="page">
+      <div id="sidebar-placeholder"></div>
+      <main class="page-wrapper">
+        <div class="container-xl py-4">
+          <header
+            id="banner"
+            class="p-4 mb-3 d-flex flex-wrap align-items-center gap-3"
+          >
+            <div class="flex-fill">
+              <div id="space" class="small text-uppercase mb-2"></div>
+              <h1><i class="ti ti-mail-forward me-2"></i>Email Marketing</h1>
+              <div id="sender">Đang kiểm tra quyền gửi…</div>
+            </div>
+            <button class="btn btn-light" id="refresh">↻ Cập nhật</button>
+          </header>
+          <div id="metrics" class="row g-2 mb-3"></div>
+          <div id="notice" role="status" class="mb-3"></div>
+          <section class="card">
+            <nav id="tabs" class="nav nav-tabs card-header-tabs m-0"></nav>
+            <div class="card-body">
+              <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
+                <h2 id="heading" class="m-0 flex-fill"></h2>
+                <button id="add" class="btn btn-primary" disabled></button>
+              </div>
+              <div id="rows"></div>
+              <div id="pager" class="d-flex gap-2 mt-3"></div>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+    <dialog id="box" class="p-4">
+      <form id="editor">
+        <button
+          type="button"
+          class="btn-close float-end"
+          aria-label="Đóng"
+          id="close"
+        ></button>
+        <h2 id="title"></h2>
+        <div id="fields"></div>
+        <div class="text-danger mb-2" role="alert" id="error"></div>
+        <button class="btn btn-primary" id="save">Lưu</button>
+      </form>
+    </dialog>
+  </body>
+</html>
